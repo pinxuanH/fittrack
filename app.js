@@ -810,18 +810,40 @@ async function listFlashModel(key) {
     return best ? best.name.replace(/^models\//, "") : null;
   } catch (e) { return null; }
 }
+/* 新一代 Flash 預設開「思考」導致很慢:主動關閉,參數依模型世代自動適配 */
+const THINK_MODES = [
+  { thinkingConfig: { thinkingBudget: 0 } },      // 2.5 / 3.x 舊式:完全關閉
+  { thinkingConfig: { thinkingLevel: "low" } },   // 3.7+ 新式:調到最低
+  null,                                           // 都不接受就用模型預設
+];
+function withThink(body, mode) {
+  if (!mode) return body;
+  const b = JSON.parse(JSON.stringify(body));
+  b.generationConfig = Object.assign({}, b.generationConfig || {}, mode);
+  return b;
+}
 /* 通用請求:模型自動輪替,回傳文字 */
 async function geminiRequestText(key, body) {
   const cached = localStorage.getItem("ft_model");
   let candidates = MODEL_CANDIDATES.slice();
   if (cached) candidates = [cached].concat(candidates.filter((m) => m !== cached));
+  let mi = Math.min(Number(localStorage.getItem("ft_thinkmode") || 0), THINK_MODES.length - 1);
   let resp = null;
   let lastResp = null;
   for (const model of candidates) {
-    try { resp = await geminiCall(model, key, body); }
+    try {
+      for (;;) {
+        resp = await geminiCall(model, key, withThink(body, THINK_MODES[mi]));
+        if (resp.status === 400 && THINK_MODES[mi]) { mi++; continue; } // 此代模型不認這個關思考參數 → 換下一種
+        break;
+      }
+    }
     catch (e) { throw new Error("連線失敗,請確認網路。"); }
     if (resp.status === 404 || resp.status === 429 || resp.status === 500 || resp.status === 503) { lastResp = resp; resp = null; continue; }
-    if (resp.ok) localStorage.setItem("ft_model", model);
+    if (resp.ok) {
+      localStorage.setItem("ft_model", model);
+      try { localStorage.setItem("ft_thinkmode", String(mi)); } catch (e) {}
+    }
     break;
   }
   if (resp === null) {
